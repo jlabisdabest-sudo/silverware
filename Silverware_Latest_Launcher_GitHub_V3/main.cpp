@@ -1084,7 +1084,7 @@ struct DllSelfTestResult {
 };
 
 // Runs this launcher in a child-process test mode. The child loads the selected DLL
-// into itself with LoadLibraryW, then unloads it and exits with a Win32 error code.
+// into itself with LoadLibraryExW, then unloads it and exits with a Win32 error code.
 DWORD WINAPI DllSelfTestWorker(LPVOID raw) {
     std::unique_ptr<DllSelfTestJob> job(static_cast<DllSelfTestJob*>(raw));
     auto* result = new DllSelfTestResult{};
