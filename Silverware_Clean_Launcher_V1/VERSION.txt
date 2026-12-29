@@ -1,0 +1,4 @@
+Silverware Clean Native Launcher
+Version: 1.0
+Target: Windows 10/11 x64
+UI: Win32 + GDI+
