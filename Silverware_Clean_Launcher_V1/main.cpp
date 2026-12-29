@@ -196,14 +196,14 @@ std::array<fs::path, 3> ProfilePaths() {
 std::array<const wchar_t*, 3> ProfileNames() { return {L"Default", L"Profile 1", L"Profile 2"}; }
 
 void Overview(Graphics& canvas) {
-    SectionLabel(canvas, L"Overview", L"Everything you need to start CS2 and manage your Silverware profiles.");
+    SectionLabel(canvas, L"Overview", L"Silverware launcher and profile management.");
     Panel(canvas, RectF(298, 123, 728, 302));
     Rounded(canvas, RectF(326, 153, 66, 5), 2, accent());
-    Text(canvas, L"COUNTER-STRIKE 2", 326, 181, 540, 24, 12, accent(), true);
+    Text(canvas, L"SILVERWARE", 326, 181, 540, 24, 12, accent(), true);
     Text(canvas, L"Ready when you are.", 326, 218, 635, 52, 32, titleColor(), true);
-    Text(canvas, L"Launch the game normally through Steam.",
+    Text(canvas, L"Injection is not available in this clean launcher build.",
          328, 282, 650, 42, 13, muted());
-    Button(canvas, L"connect", L"CONNECT TO CS2", RectF(326, 350, 190, 46), true);
+    Button(canvas, L"inject_unavailable", L"INJECT", RectF(326, 350, 190, 46), true);
     Button(canvas, L"nav:1", L"MANAGE PROFILES", RectF(528, 350, 190, 46));
 
     Panel(canvas, RectF(298, 447, 352, 167));
@@ -286,8 +286,8 @@ void About(Graphics& canvas) {
     Text(canvas, L"SILVERWARE", 327, 153, 622, 48, 36, titleColor(), true);
     Text(canvas, L"NATIVE WINDOWS LAUNCHER", 329, 214, 600, 27, 12, accent(), true);
     Rule(canvas, 330, 264, 655);
-    Text(canvas, L"Launches Counter-Strike 2 through Steam's standard game protocol.", 329, 286, 649, 31, 14, muted());
-    Text(canvas, L"Includes local profile browsing, backup and launcher preferences.", 329, 330, 649, 31, 14, muted());
+    Text(canvas, L"Silverware native launcher.", 329, 286, 649, 31, 14, muted());
+    Text(canvas, L"Manage profiles, backups and launcher preferences.", 329, 330, 649, 31, 14, muted());
     Text(canvas, L"Made by Evan and Tested by Zloux", 329, 395, 649, 32, 17, titleColor(), true);
     Button(canvas, L"folder", L"OPEN SILVERWARE FOLDER", RectF(329, 440, 238, 36));
 }
@@ -296,13 +296,12 @@ void WorkspaceRail(Graphics& canvas) {
     Panel(canvas, RectF(1046, 123, 266, 480));
     Text(canvas, L"QUICK ACCESS", 1067, 145, 220, 22, 11, accent(), true);
     Rule(canvas, 1067, 178, 222);
-    Text(canvas, L"Counter-Strike 2", 1067, 197, 220, 28, 17, titleColor(), true);
-    Text(canvas, L"Normal Steam launch", 1067, 231, 222, 22, 12, muted());
-    Button(canvas, L"connect", L"CONNECT TO CS2", RectF(1067, 273, 222, 42), true);
+    Text(canvas, L"PROFILES", 1067, 197, 222, 20, 11, accent(), true);
+    Button(canvas, L"nav:1", L"Manage profiles", RectF(1067, 231, 222, 38));
+    Button(canvas, L"backup", L"Back up profiles", RectF(1067, 279, 222, 38));
     Rule(canvas, 1067, 342, 222);
-    Text(canvas, L"PROFILES", 1067, 362, 222, 20, 11, accent(), true);
-    Button(canvas, L"nav:1", L"Manage profiles", RectF(1067, 392, 222, 38));
-    Button(canvas, L"backup", L"Back up profiles", RectF(1067, 440, 222, 38));
+    Text(canvas, L"LAUNCHER", 1067, 362, 222, 20, 11, accent(), true);
+    Text(canvas, L"Injection is unavailable in this build.", 1067, 392, 222, 48, 12, muted());
     Text(canvas, L"Made by Evan  ·  Tested by Zloux", 1067, 558, 222, 34, 10, dimmed());
 }
 
@@ -719,12 +718,8 @@ void Activate(const std::wstring& id) {
         try { g.selectedProfile = std::clamp(std::stoi(id.substr(8)), 0, 2); }
         catch (...) { g.selectedProfile = 0; }
         g.status = std::wstring(ProfileNames()[g.selectedProfile]) + L" selected.";
-    } else if (id == L"connect") {
-        if (g.confirmLaunch && MessageBoxW(g.hwnd,
-            L"Launch Counter-Strike 2 through Steam?", kTitle, MB_ICONQUESTION | MB_YESNO) != IDYES)
-            return;
-        const bool ok = OpenWithShell(L"steam://rungameid/730");
-        g.status = ok ? L"Connected: CS2 launch request sent through Steam." : L"Could not open Steam. Is Steam installed?";
+    } else if (id == L"inject_unavailable") {
+        g.status = L"Injector is not included in this clean launcher build.";
     } else if (id == L"folder") {
         g.status = OpenWithShell(g.appdataDir.wstring()) ?
             L"Opened Silverware config folder." : L"Could not open config folder.";
