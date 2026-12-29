@@ -1732,7 +1732,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         const DWORD targetPid = g.pendingInjectPid;
         const std::wstring targetName = g.pendingInjectName;
         const bool targetManualMap = g.pendingInjectManualMap;
-        const DWORD prepareTargetPid = g.prepareTargetPid;
         g.injectAfterDownload = false;
         g.prepareAfterDownload = false;
         g.prepareTargetPid = 0;
