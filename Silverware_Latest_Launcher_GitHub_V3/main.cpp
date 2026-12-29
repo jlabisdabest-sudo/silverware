@@ -275,7 +275,7 @@ void InjectorPage(Graphics& canvas) {
     Text(canvas, L"RUNNING PROCESSES", 321, 136, 400, 22, 12, accent(), true);
     Button(canvas, L"test_host_detect", L"Find Test Host", RectF(744, 164, 103, 33));
     Button(canvas, L"injector_refresh", L"Refresh", RectF(853, 164, 51, 33));
-    Text(canvas, L"Selects the host, fetches the DLL, then tests loading in a separate process", 322, 544, 582, 24, 12, muted());
+    Text(canvas, L"One click: sign-in check, DLL download, SHA-256 verification and isolated local load test", 322, 544, 582, 24, 12, muted());
 
     Panel(canvas, RectF(298, 591, 628, 145));
     Text(canvas, L"SYSTEM MONITOR", 321, 603, 420, 19, 11, accent(), true);
@@ -294,7 +294,7 @@ void InjectorPage(Graphics& canvas) {
     Button(canvas, L"mode_normal", L"LoadLibrary", RectF(964, 318, 157, 38), !g.manualMap);
     Button(canvas, L"mode_manual", L"Manual map", RectF(1130, 318, 163, 38), g.manualMap);
     Text(canvas, g.downloadStatus, 965, 361, 329, 24, 11, muted());
-    Button(canvas, L"prepare_test", (g.injectorBusy || g.downloadBusy) ? L"Working..." : L"TEST DLL (LOCAL)",
+    Button(canvas, L"prepare_test", (g.injectorBusy || g.downloadBusy) ? L"WORKING..." : L"ALL-IN-ONE TEST",
            RectF(965, 390, 329, 49), true);
     Text(canvas, L"STATUS", 965, 454, 86, 20, 11, dimmed(), true);
     Text(canvas, g.injectorStatus, 1046, 454, 247, 20, 12, (g.injectorBusy || g.downloadBusy) ? accent() : muted());
@@ -1156,7 +1156,7 @@ bool StartDllSelfTest(const std::wstring& dllPath) {
     CloseHandle(thread);
     g.injectorBusy = true;
     g.injectorStatus = L"Testing DLL locally...";
-    g.status = L"Starting isolated DLL load test. SilverwareTestHost.exe will not be modified.";
+    g.status = L"ALL-IN-ONE: starting isolated DLL load test. SilverwareTestHost.exe will not be modified.";
     AppendInjectorLog(g.status);
     Refresh();
     return true;
