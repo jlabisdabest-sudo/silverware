@@ -754,28 +754,74 @@ RemoteDownloadResult FetchAuthenticatedDll(const std::wstring& appdataPath,
                 const fs::path folder = fs::path(appdataPath) / L"downloads";
                 std::error_code error;
                 fs::create_directories(folder, error);
-                if (error) result.message = L"Could not create the Silverware download folder.";
-                else {
-                    const fs::path output = folder / L"MenuDLL.dll";
-                    const fs::path temporary = folder / L"MenuDLL.dll.part";
-                    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
-                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                    if (file == INVALID_HANDLE_VALUE) result.message = L"Could not create the DLL file.";
-                    else {
-                        DWORD written = 0;
-                        const bool saved = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()),
-                            &written, nullptr) && written == bytes.size() && FlushFileBuffers(file);
-                        CloseHandle(file);
-                        if (!saved || !MoveFileExW(temporary.c_str(), output.c_str(),
-                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                            DeleteFileW(temporary.c_str());
-                            result.message = L"Could not finish saving the verified DLL.";
-                        } else {
+                if (error) {
+                    result.message = L"Could not create the Silverware download folder (error " +
+                                     std::to_wstring(error.value()) + L").";
+                } else {
+                    // Use a digest-based filename so an older DLL still loaded by Windows
+                    // cannot prevent the next build from being saved over the same path.
+                    fs::path output = folder / (std::wstring(L"MenuDLL_") + expected + L".dll");
+                    std::error_code existsError;
+                    if (fs::exists(output, existsError) && !existsError) {
+                        const std::wstring existingDigest = Sha256File(output.wstring());
+                        if (existingDigest == expected) {
                             result.success = true;
                             result.path = output.wstring();
                             result.sha256 = expected;
                             result.byteCount = bytes.size();
-                            result.message = L"Private Silverware DLL fetched and SHA-256 verified.";
+                            result.message = L"This exact verified DLL is already present; reusing the saved file.";
+                        } else {
+                            const std::wstring uniqueSuffix = L"_" +
+                                std::to_wstring(GetCurrentProcessId()) + L"_" +
+                                std::to_wstring(GetTickCount64());
+                            output = folder / (std::wstring(L"MenuDLL_") + expected +
+                                               uniqueSuffix + L".dll");
+                        }
+                    }
+
+                    if (!result.success) {
+                        fs::path temporary = output;
+                        temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
+                                     std::to_wstring(GetTickCount64()) + L".part";
+                        HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
+                            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+                        if (file == INVALID_HANDLE_VALUE) {
+                            const DWORD errorCode = GetLastError();
+                            result.message = L"Could not create the temporary DLL file (Win32 error " +
+                                             std::to_wstring(errorCode) + L").";
+                        } else {
+                            DWORD written = 0;
+                            BOOL writeOk = WriteFile(file, bytes.data(),
+                                static_cast<DWORD>(bytes.size()), &written, nullptr);
+                            DWORD saveError = writeOk ? ERROR_SUCCESS : GetLastError();
+                            if (writeOk && written != bytes.size()) {
+                                writeOk = FALSE;
+                                saveError = ERROR_WRITE_FAULT;
+                            }
+                            BOOL flushOk = FALSE;
+                            if (writeOk) {
+                                flushOk = FlushFileBuffers(file);
+                                if (!flushOk) saveError = GetLastError();
+                            }
+                            CloseHandle(file);
+
+                            if (!writeOk || !flushOk) {
+                                DeleteFileW(temporary.c_str());
+                                result.message = L"Writing the downloaded DLL failed (Win32 error " +
+                                                 std::to_wstring(saveError) + L").";
+                            } else if (!MoveFileExW(temporary.c_str(), output.c_str(),
+                                                    MOVEFILE_WRITE_THROUGH)) {
+                                const DWORD moveError = GetLastError();
+                                DeleteFileW(temporary.c_str());
+                                result.message = L"Could not move the verified DLL into the downloads folder (Win32 error " +
+                                                 std::to_wstring(moveError) + L").";
+                            } else {
+                                result.success = true;
+                                result.path = output.wstring();
+                                result.sha256 = expected;
+                                result.byteCount = bytes.size();
+                                result.message = L"Private Silverware DLL fetched and SHA-256 verified.";
+                            }
                         }
                     }
                 }
