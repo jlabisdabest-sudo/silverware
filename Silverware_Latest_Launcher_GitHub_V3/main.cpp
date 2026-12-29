@@ -135,6 +135,7 @@ constexpr int kIdAuthButton = 5102;
 constexpr int kIdAuthEmail = 5103;
 constexpr int kIdAuthPassword = 5104;
 constexpr UINT kAuthFinished = WM_APP + 84;
+constexpr UINT kSelfTestFinished = WM_APP + 85;
 constexpr wchar_t kAuthHost[] = L"silverware-auth.jlabisdabest.workers.dev"; // must match your deployed Worker
 // Public website (GitHub Pages). Used by the "get a key" / "create account" links on the login screens.
 constexpr wchar_t kSiteUrl[] = L"https://jlabisdabest-sudo.github.io/silverware-website";
@@ -274,7 +275,7 @@ void InjectorPage(Graphics& canvas) {
     Text(canvas, L"RUNNING PROCESSES", 321, 136, 400, 22, 12, accent(), true);
     Button(canvas, L"test_host_detect", L"Find Test Host", RectF(744, 164, 103, 33));
     Button(canvas, L"injector_refresh", L"Refresh", RectF(853, 164, 51, 33));
-    Text(canvas, L"PREPARE TEST selects the host and verifies the private DLL", 322, 544, 582, 24, 12, muted());
+    Text(canvas, L"Selects the host, fetches the DLL, then tests loading in a separate process", 322, 544, 582, 24, 12, muted());
 
     Panel(canvas, RectF(298, 591, 628, 145));
     Text(canvas, L"SYSTEM MONITOR", 321, 603, 420, 19, 11, accent(), true);
@@ -293,7 +294,7 @@ void InjectorPage(Graphics& canvas) {
     Button(canvas, L"mode_normal", L"LoadLibrary", RectF(964, 318, 157, 38), !g.manualMap);
     Button(canvas, L"mode_manual", L"Manual map", RectF(1130, 318, 163, 38), g.manualMap);
     Text(canvas, g.downloadStatus, 965, 361, 329, 24, 11, muted());
-    Button(canvas, L"prepare_test", (g.injectorBusy || g.downloadBusy) ? L"Working..." : L"PREPARE TEST",
+    Button(canvas, L"prepare_test", (g.injectorBusy || g.downloadBusy) ? L"Working..." : L"TEST DLL (LOCAL)",
            RectF(965, 390, 329, 49), true);
     Text(canvas, L"STATUS", 965, 454, 86, 20, 11, dimmed(), true);
     Text(canvas, g.injectorStatus, 1046, 454, 247, 20, 12, (g.injectorBusy || g.downloadBusy) ? accent() : muted());
@@ -1070,8 +1071,100 @@ void FindSilverwareTestHost() {
     SelectSilverwareTestHost();
 }
 
-// One-click preparation only: authenticate, select the host, and fetch/verify the
-// private DLL. It deliberately stops before loading code into another process.
+struct DllSelfTestJob {
+    HWND owner = nullptr;
+    std::wstring dllPath;
+};
+
+struct DllSelfTestResult {
+    bool success = false;
+    DWORD exitCode = ERROR_GEN_FAILURE;
+    std::wstring dllPath;
+    std::wstring message;
+};
+
+// Runs this launcher in a child-process test mode. The child loads the selected DLL
+// into itself with LoadLibraryW, then unloads it and exits with a Win32 error code.
+DWORD WINAPI DllSelfTestWorker(LPVOID raw) {
+    std::unique_ptr<DllSelfTestJob> job(static_cast<DllSelfTestJob*>(raw));
+    auto* result = new DllSelfTestResult{};
+    result->dllPath = job->dllPath;
+
+    std::vector<wchar_t> exePath(32768, L'\\0');
+    const DWORD exeLength = GetModuleFileNameW(nullptr, exePath.data(),
+                                               static_cast<DWORD>(exePath.size()));
+    if (exeLength == 0 || exeLength >= exePath.size()) {
+        result->exitCode = GetLastError();
+        result->message = L"Could not locate the Silverware executable for the local DLL test.";
+    } else {
+        exePath.resize(exeLength);
+        const std::wstring executable(exePath.begin(), exePath.end());
+        std::wstring command = L"\"" + executable +
+            L"\" --dll-self-test \"" + job->dllPath + L"\"";
+        std::vector<wchar_t> mutableCommand(command.begin(), command.end());
+        mutableCommand.push_back(L'\\0');
+
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(executable.c_str(), mutableCommand.data(), nullptr, nullptr,
+                            FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+            result->exitCode = GetLastError();
+            result->message = L"Could not start the isolated DLL test process (Win32 error " +
+                              std::to_wstring(result->exitCode) + L").";
+        } else {
+            CloseHandle(process.hThread);
+            const DWORD waitResult = WaitForSingleObject(process.hProcess, 60000);
+            if (waitResult == WAIT_TIMEOUT) {
+                TerminateProcess(process.hProcess, WAIT_TIMEOUT);
+                WaitForSingleObject(process.hProcess, 5000);
+                result->exitCode = WAIT_TIMEOUT;
+                result->message = L"The DLL self-test timed out after 60 seconds.";
+            } else if (waitResult != WAIT_OBJECT_0) {
+                result->exitCode = GetLastError();
+                result->message = L"Could not wait for the isolated DLL test process (Win32 error " +
+                                  std::to_wstring(result->exitCode) + L").";
+            } else if (!GetExitCodeProcess(process.hProcess, &result->exitCode)) {
+                result->exitCode = GetLastError();
+                result->message = L"Could not read the DLL self-test result (Win32 error " +
+                                  std::to_wstring(result->exitCode) + L").";
+            } else if (result->exitCode == 0) {
+                result->success = true;
+                result->message = L"The DLL loaded and unloaded successfully in the isolated local test process. The test host was not modified.";
+            } else {
+                result->message = L"LoadLibrary self-test failed (Win32 error " +
+                                  std::to_wstring(result->exitCode) + L").";
+            }
+            CloseHandle(process.hProcess);
+        }
+    }
+
+    if (!PostMessageW(job->owner, kSelfTestFinished, 0,
+                      reinterpret_cast<LPARAM>(result))) delete result;
+    return 0;
+}
+
+bool StartDllSelfTest(const std::wstring& dllPath) {
+    if (g.injectorBusy || dllPath.empty()) return false;
+    auto* job = new DllSelfTestJob{g.hwnd, dllPath};
+    HANDLE thread = CreateThread(nullptr, 0, DllSelfTestWorker, job, 0, nullptr);
+    if (!thread) {
+        delete job;
+        AppendInjectorLog(L"Could not start the local DLL self-test worker.");
+        return false;
+    }
+    CloseHandle(thread);
+    g.injectorBusy = true;
+    g.injectorStatus = L"Testing DLL locally...";
+    g.status = L"Starting isolated DLL load test. SilverwareTestHost.exe will not be modified.";
+    AppendInjectorLog(g.status);
+    Refresh();
+    return true;
+}
+
+// One-click local DLL test: authenticate, select the optional test-host row,
+// fetch/verify the private DLL, then load it in a separate Silverware child process.
+// This does not load code into SilverwareTestHost.exe.
 void PrepareSilverwareTest() {
     if (g.injectorBusy || g.downloadBusy) return;
     if (!g.authenticated || g.deviceToken.empty() || g.deviceHwid.empty()) {
@@ -1101,9 +1194,13 @@ void PrepareSilverwareTest() {
                 ? L"Ready - host selected, DLL verified"
                 : L"DLL verified - host not running";
             g.status = hostFoundBeforeDownload
-                ? L"Test host selected and the previously downloaded DLL passed SHA-256 verification. Loading was not performed."
-                : L"The cached DLL passed SHA-256 verification, but SilverwareTestHost.exe is not running. Start it and press PREPARE TEST again.";
+                ? L"Test host selected and cached DLL passed SHA-256 verification. Starting local DLL load test."
+                : L"Cached DLL passed SHA-256 verification; test host is not running. Starting local DLL load test anyway.";
             AppendInjectorLog(g.status);
+            if (!StartDllSelfTest(currentPath)) {
+                g.injectorStatus = L"Could not start local DLL test";
+                g.status = L"DLL is verified, but the isolated test process could not be started.";
+            }
             return;
         }
         AppendInjectorLog(L"Cached private DLL failed its local SHA-256 check; downloading a fresh copy.");
@@ -1793,15 +1890,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             SetWindowTextW(g.dllPath, result->path.c_str());
             if (continueToPrepare) {
                 DWORD currentTargetPid = 0;
-                if (SelectSilverwareTestHost(&currentTargetPid)) {
-                    g.downloadStatus = L"Verified download ready";
-                    g.injectorStatus = L"Ready - host selected, DLL verified";
-                    g.status = L"SilverwareTestHost.exe selected and private DLL downloaded and SHA-256 verified. Loading was not performed.";
-                    AppendInjectorLog(g.status);
-                } else {
-                    g.downloadStatus = L"Verified download ready";
-                    g.injectorStatus = L"DLL verified - host not running";
-                    g.status = L"Private DLL downloaded and SHA-256 verified, but SilverwareTestHost.exe is not running. Start the host and press PREPARE TEST to select it.";
+                const bool hostSelected = SelectSilverwareTestHost(&currentTargetPid);
+                g.downloadStatus = L"Verified download ready";
+                if (!hostSelected)
+                    AppendInjectorLog(L"Test host is not running; continuing with the isolated local DLL load test.");
+                if (!StartDllSelfTest(result->path)) {
+                    g.injectorStatus = L"Could not start local DLL test";
+                    g.status = L"DLL downloaded and verified, but the isolated test process could not be started.";
                     AppendInjectorLog(g.status);
                 }
             } else if (continueToInject) {
@@ -1821,6 +1916,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             if (continueToInject || continueToPrepare) g.injectorStatus = L"Download failed";
         }
         AppendInjectorLog(result->message);
+        Refresh();
+        return 0;
+    }
+    case kSelfTestFinished: {
+        std::unique_ptr<DllSelfTestResult> result(reinterpret_cast<DllSelfTestResult*>(lparam));
+        g.injectorBusy = false;
+        g.injectorStatus = result->success ? L"Local DLL test passed" : L"Local DLL test failed";
+        g.status = result->message;
+        AppendInjectorLog(std::wstring(result->success ? L"SELF-TEST PASSED: " : L"SELF-TEST FAILED: ") +
+                          result->message);
         Refresh();
         return 0;
     }
@@ -1917,6 +2022,27 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    // Private child mode used by TEST DLL (LOCAL). This calls LoadLibraryW inside
+    // this child process only, then exits with 0 on success or a Win32 error code.
+    int argumentCount = 0;
+    LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
+    if (arguments && argumentCount == 3 &&
+        _wcsicmp(arguments[1], L"--dll-self-test") == 0) {
+        const std::wstring dllPath = arguments[2];
+        LocalFree(arguments);
+        const DWORD attributes = GetFileAttributesW(dllPath.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+            return ERROR_FILE_NOT_FOUND;
+        HMODULE module = LoadLibraryW(dllPath.c_str());
+        if (!module) {
+            const DWORD error = GetLastError();
+            return error == ERROR_SUCCESS ? ERROR_DLL_INIT_FAILED : error;
+        }
+        return FreeLibrary(module) ? 0 : ERROR_DLL_INIT_FAILED;
+    }
+    if (arguments) LocalFree(arguments);
+
     SetProcessDPIAware();
     ULONG_PTR gdiplusToken = 0;
     GdiplusStartupInput gdiplusStartup;
