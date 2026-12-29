@@ -103,6 +103,10 @@ struct LauncherState {
     bool downloadBusy = false;
     bool currentDllIsPrivateDownload = false;
     bool injectAfterDownload = false;
+    bool prepareAfterDownload = false;
+    DWORD prepareTargetPid = 0;
+    std::wstring prepareTargetName;
+    std::wstring verifiedDllSha256;
     DWORD pendingInjectPid = 0;
     std::wstring pendingInjectName;
     bool pendingInjectManualMap = false;
@@ -270,7 +274,7 @@ void InjectorPage(Graphics& canvas) {
     Text(canvas, L"RUNNING PROCESSES", 321, 136, 400, 22, 12, accent(), true);
     Button(canvas, L"test_host_detect", L"Find Test Host", RectF(744, 164, 103, 33));
     Button(canvas, L"injector_refresh", L"Refresh", RectF(853, 164, 51, 33));
-    Text(canvas, L"Select a process in the scrollable list above", 322, 544, 582, 24, 12, muted());
+    Text(canvas, L"PREPARE TEST selects the host and verifies the private DLL", 322, 544, 582, 24, 12, muted());
 
     Panel(canvas, RectF(298, 591, 628, 145));
     Text(canvas, L"SYSTEM MONITOR", 321, 603, 420, 19, 11, accent(), true);
@@ -289,7 +293,7 @@ void InjectorPage(Graphics& canvas) {
     Button(canvas, L"mode_normal", L"LoadLibrary", RectF(964, 318, 157, 38), !g.manualMap);
     Button(canvas, L"mode_manual", L"Manual map", RectF(1130, 318, 163, 38), g.manualMap);
     Text(canvas, g.downloadStatus, 965, 361, 329, 24, 11, muted());
-    Button(canvas, L"injector_inject", (g.injectorBusy || g.downloadBusy) ? L"Working..." : L"INJECT DLL",
+    Button(canvas, L"prepare_test", (g.injectorBusy || g.downloadBusy) ? L"Working..." : L"PREPARE TEST",
            RectF(965, 390, 329, 49), true);
     Text(canvas, L"STATUS", 965, 454, 86, 20, 11, dimmed(), true);
     Text(canvas, g.injectorStatus, 1046, 454, 247, 20, 12, (g.injectorBusy || g.downloadBusy) ? accent() : muted());
@@ -581,6 +585,7 @@ struct RemoteDownloadResult {
     bool success = false;
     std::wstring path;
     std::wstring message;
+    std::wstring sha256;
     size_t byteCount = 0;
 };
 
@@ -623,6 +628,34 @@ std::wstring Sha256(const std::vector<unsigned char>& data) {
     if (handle) BCryptDestroyHash(handle);
     if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
     return out;
+}
+
+std::wstring Sha256File(const std::wstring& path) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return L"";
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
+        size.QuadPart > 32LL * 1024 * 1024) {
+        CloseHandle(file);
+        return L"";
+    }
+    std::vector<unsigned char> bytes(static_cast<size_t>(size.QuadPart));
+    size_t offset = 0;
+    bool ok = true;
+    while (offset < bytes.size()) {
+        const DWORD request = static_cast<DWORD>(
+            std::min<size_t>(1024 * 1024, bytes.size() - offset));
+        DWORD received = 0;
+        if (!ReadFile(file, bytes.data() + offset, request, &received, nullptr) || received == 0) {
+            ok = false;
+            break;
+        }
+        offset += received;
+    }
+    CloseHandle(file);
+    if (!ok || offset != bytes.size()) return L"";
+    return Sha256(bytes);
 }
 
 // Minimal JSON string-field reader used for the authenticated Worker response.
@@ -732,6 +765,7 @@ RemoteDownloadResult FetchAuthenticatedDll(const std::wstring& appdataPath,
                         } else {
                             result.success = true;
                             result.path = output.wstring();
+                            result.sha256 = expected;
                             result.byteCount = bytes.size();
                             result.message = L"Private Silverware DLL fetched and SHA-256 verified.";
                         }
@@ -763,7 +797,8 @@ DWORD WINAPI RemoteDownloadWorker(LPVOID raw) {
 }
 
 void StartRemoteDownload(bool injectAfterDownload = false, DWORD targetPid = 0,
-                         const std::wstring& targetName = L"", bool manualMap = false) {
+                         const std::wstring& targetName = L"", bool manualMap = false,
+                         bool askConfirmation = true) {
     if (g.downloadBusy || g.injectorBusy) return;
     if (!g.authenticated || g.deviceToken.empty() || g.deviceHwid.empty()) {
         AppendInjectorLog(L"Sign in again before fetching the private DLL.");
@@ -771,7 +806,7 @@ void StartRemoteDownload(bool injectAfterDownload = false, DWORD targetPid = 0,
     }
     // Manual fetch remains available from the existing button. When Fetch is started
     // by INJECT, the same verified download is handed to the existing injection path.
-    if (!injectAfterDownload && MessageBoxW(g.hwnd,
+    if (!injectAfterDownload && askConfirmation && MessageBoxW(g.hwnd,
         L"Fetch the latest private Silverware DLL from the authenticated server?\n\n"
         L"The launcher will verify its SHA-256 and save the file.",
         L"Confirm private download", MB_ICONQUESTION | MB_YESNO) != IDYES) return;
@@ -948,31 +983,92 @@ void SelectCs2Process() {
 }
 
 
-// Detect the user's standalone test host without changing the injector's target selection.
+// Refresh the visible process list and select the user's standalone test host.
+bool SelectSilverwareTestHost(DWORD* selectedPid = nullptr) {
+    if (!g.processList) return false;
+    if (g.processSearch) SetWindowTextW(g.processSearch, L"");
+    RefreshProcessList();
+    for (int row = 0, count = ListView_GetItemCount(g.processList); row < count; ++row) {
+        LVITEMW item{};
+        item.mask = LVIF_PARAM;
+        item.iItem = row;
+        if (!ListView_GetItem(g.processList, &item) || item.lParam < 0 ||
+            static_cast<size_t>(item.lParam) >= g.processes.size()) continue;
+        const auto& process = g.processes[static_cast<size_t>(item.lParam)];
+        if (_wcsicmp(process.name.c_str(), L"SilverwareTestHost.exe") != 0) continue;
+        ListView_SetItemState(g.processList, row, LVIS_SELECTED | LVIS_FOCUSED,
+                              LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(g.processList, row, FALSE);
+        if (selectedPid) *selectedPid = process.pid;
+        g.injectorStatus = L"Test host selected";
+        g.status = L"Selected SilverwareTestHost.exe (PID " +
+                   std::to_wstring(process.pid) + L").";
+        AppendInjectorLog(g.status);
+        return true;
+    }
+    g.injectorStatus = L"Test host not found";
+    g.status = L"SilverwareTestHost.exe is not running. Start it and try again.";
+    AppendInjectorLog(g.status);
+    return false;
+}
+
 void FindSilverwareTestHost() {
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) {
-        g.status = L"Could not inspect running processes.";
+    SelectSilverwareTestHost();
+}
+
+// One-click preparation only: authenticate, select the host, and fetch/verify the
+// private DLL. It deliberately stops before loading code into another process.
+void PrepareSilverwareTest() {
+    if (g.injectorBusy || g.downloadBusy) return;
+    if (!g.authenticated || g.deviceToken.empty() || g.deviceHwid.empty()) {
+        g.injectorStatus = L"Sign-in required";
+        g.status = L"Sign in with a valid Silverware key before preparing the test.";
+        AppendInjectorLog(g.status);
         return;
     }
 
-    DWORD foundPid = 0;
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    if (Process32FirstW(snapshot, &entry)) {
-        do {
-            if (_wcsicmp(entry.szExeFile, L"SilverwareTestHost.exe") == 0) {
-                foundPid = entry.th32ProcessID;
-                break;
-            }
-        } while (Process32NextW(snapshot, &entry));
-    }
-    CloseHandle(snapshot);
+    DWORD targetPid = 0;
+    if (!SelectSilverwareTestHost(&targetPid)) return;
 
-    g.status = foundPid
-        ? L"SilverwareTestHost.exe detected (PID " + std::to_wstring(foundPid) +
-          L"). Detection only; injector target unchanged."
-        : L"SilverwareTestHost.exe is not currently running.";
+    const std::wstring currentPath = GetControlText(g.dllPath);
+    const DWORD attributes = currentPath.empty() ? INVALID_FILE_ATTRIBUTES :
+                             GetFileAttributesW(currentPath.c_str());
+    const bool cachedPrivateDll = g.currentDllIsPrivateDownload &&
+        !g.verifiedDllSha256.empty() && attributes != INVALID_FILE_ATTRIBUTES &&
+        (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+
+    if (cachedPrivateDll) {
+        const std::wstring localDigest = Sha256File(currentPath);
+        if (!localDigest.empty() && localDigest == g.verifiedDllSha256) {
+            g.downloadStatus = L"Cached DLL verified";
+            g.injectorStatus = L"Ready - host selected, DLL verified";
+            g.status = L"Test host selected and the previously downloaded DLL passed SHA-256 verification. Loading was not performed.";
+            AppendInjectorLog(g.status);
+            return;
+        }
+        AppendInjectorLog(L"Cached private DLL failed its local SHA-256 check; downloading a fresh copy.");
+        SetWindowTextW(g.dllPath, L"");
+        g.currentDllIsPrivateDownload = false;
+        g.verifiedDllSha256.clear();
+    } else {
+        if (g.currentDllIsPrivateDownload) {
+            SetWindowTextW(g.dllPath, L"");
+            g.currentDllIsPrivateDownload = false;
+            g.verifiedDllSha256.clear();
+        }
+    }
+
+    g.prepareAfterDownload = true;
+    g.prepareTargetPid = targetPid;
+    g.prepareTargetName = L"SilverwareTestHost.exe";
+    g.injectorStatus = L"Downloading and verifying...";
+    StartRemoteDownload(false, 0, L"", false, false);
+    if (!g.downloadBusy) {
+        g.prepareAfterDownload = false;
+        g.prepareTargetPid = 0;
+        g.prepareTargetName.clear();
+        g.injectorStatus = L"Preparation could not start";
+    }
 }
 
 void BrowseInjectorDll() {
@@ -1487,6 +1583,8 @@ void Activate(const std::wstring& id) {
         SelectCs2Process();
     } else if (id == L"test_host_detect") {
         FindSilverwareTestHost();
+    } else if (id == L"prepare_test") {
+        PrepareSilverwareTest();
     } else if (id == L"injector_refresh") {
         RefreshProcessList();
     } else if (id == L"injector_browse") {
@@ -1616,10 +1714,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case kRemoteDownloadFinished: {
         std::unique_ptr<RemoteDownloadResult> result(reinterpret_cast<RemoteDownloadResult*>(lparam));
         const bool continueToInject = g.injectAfterDownload;
+        const bool continueToPrepare = g.prepareAfterDownload;
         const DWORD targetPid = g.pendingInjectPid;
         const std::wstring targetName = g.pendingInjectName;
         const bool targetManualMap = g.pendingInjectManualMap;
+        const DWORD prepareTargetPid = g.prepareTargetPid;
         g.injectAfterDownload = false;
+        g.prepareAfterDownload = false;
+        g.prepareTargetPid = 0;
+        g.prepareTargetName.clear();
         g.pendingInjectPid = 0;
         g.pendingInjectName.clear();
         g.pendingInjectManualMap = false;
@@ -1627,8 +1730,22 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         g.downloadStatus = result->success ? L"Verified download ready" : L"Download failed";
         if (result->success && g.dllPath) {
             g.currentDllIsPrivateDownload = true;
+            g.verifiedDllSha256 = result->sha256;
             SetWindowTextW(g.dllPath, result->path.c_str());
-            if (continueToInject) {
+            if (continueToPrepare) {
+                DWORD currentTargetPid = 0;
+                if (SelectSilverwareTestHost(&currentTargetPid) &&
+                    currentTargetPid == prepareTargetPid) {
+                    g.downloadStatus = L"Verified download ready";
+                    g.injectorStatus = L"Ready - host selected, DLL verified";
+                    g.status = L"SilverwareTestHost.exe selected and private DLL downloaded and SHA-256 verified. Loading was not performed.";
+                    AppendInjectorLog(g.status);
+                } else {
+                    g.injectorStatus = L"Host unavailable";
+                    g.status = L"The DLL was downloaded and verified, but the original test-host process is no longer running. Select it again.";
+                    AppendInjectorLog(g.status);
+                }
+            } else if (continueToInject) {
                 AppendInjectorLog(L"SHA-256 verification passed. Continuing automatically to injection...");
                 if (!StartNativeInjection(targetPid, targetName, result->path,
                                           targetManualMap, result->path)) {
@@ -1640,8 +1757,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             }
         } else {
             g.currentDllIsPrivateDownload = false;
+            g.verifiedDllSha256.clear();
             g.status = result->message;
-            if (continueToInject) g.injectorStatus = L"Download failed";
+            if (continueToInject || continueToPrepare) g.injectorStatus = L"Download failed";
         }
         AppendInjectorLog(result->message);
         Refresh();
