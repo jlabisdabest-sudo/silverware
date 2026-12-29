@@ -1090,7 +1090,7 @@ DWORD WINAPI DllSelfTestWorker(LPVOID raw) {
     auto* result = new DllSelfTestResult{};
     result->dllPath = job->dllPath;
 
-    std::vector<wchar_t> exePath(32768, L'\\0');
+    std::vector<wchar_t> exePath(32768, L'\0');
     const DWORD exeLength = GetModuleFileNameW(nullptr, exePath.data(),
                                                static_cast<DWORD>(exePath.size()));
     if (exeLength == 0 || exeLength >= exePath.size()) {
@@ -1102,7 +1102,7 @@ DWORD WINAPI DllSelfTestWorker(LPVOID raw) {
         std::wstring command = L"\"" + executable +
             L"\" --dll-self-test \"" + job->dllPath + L"\"";
         std::vector<wchar_t> mutableCommand(command.begin(), command.end());
-        mutableCommand.push_back(L'\\0');
+        mutableCommand.push_back(L'\0');
 
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
@@ -2034,7 +2034,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         if (attributes == INVALID_FILE_ATTRIBUTES ||
             (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
             return ERROR_FILE_NOT_FOUND;
-        HMODULE module = LoadLibraryW(dllPath.c_str());
+        HMODULE module = LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!module) {
             const DWORD error = GetLastError();
             return error == ERROR_SUCCESS ? ERROR_DLL_INIT_FAILED : error;
