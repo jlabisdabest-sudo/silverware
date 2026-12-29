@@ -711,12 +711,20 @@ RemoteDownloadResult FetchAuthenticatedDll(const std::wstring& appdataPath,
     BOOL sent = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()),
         const_cast<char*>(body.data()), static_cast<DWORD>(body.size()),
         static_cast<DWORD>(body.size()), 0);
+    DWORD transportError = sent ? ERROR_SUCCESS : GetLastError();
+    BOOL received = FALSE;
+    if (sent) {
+        received = WinHttpReceiveResponse(request, nullptr);
+        if (!received) transportError = GetLastError();
+    }
     std::vector<unsigned char> bytes;
     DWORD status = 0, statusSize = sizeof(status);
-    if (!sent || !WinHttpReceiveResponse(request, nullptr) ||
+    if (!sent || !received ||
         !WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
-        result.message = L"The private DLL download request failed.";
+        if (transportError == ERROR_SUCCESS) transportError = GetLastError();
+        result.message = L"Private DLL request failed (WinHTTP error " +
+                         std::to_wstring(transportError) + L").";
     } else if (status != 200) {
         result.message = status == 401 ? L"Download session expired. Sign in again." :
                          status == 403 ? L"This device is not authorised to download the DLL." :
@@ -1027,8 +1035,10 @@ void PrepareSilverwareTest() {
         return;
     }
 
+    // Do not let a missing test-host process prevent the authenticated DLL download.
+    // We still select it when present, then report its absence after the fetch.
     DWORD targetPid = 0;
-    if (!SelectSilverwareTestHost(&targetPid)) return;
+    const bool hostFoundBeforeDownload = SelectSilverwareTestHost(&targetPid);
 
     const std::wstring currentPath = GetControlText(g.dllPath);
     const DWORD attributes = currentPath.empty() ? INVALID_FILE_ATTRIBUTES :
@@ -1041,8 +1051,12 @@ void PrepareSilverwareTest() {
         const std::wstring localDigest = Sha256File(currentPath);
         if (!localDigest.empty() && localDigest == g.verifiedDllSha256) {
             g.downloadStatus = L"Cached DLL verified";
-            g.injectorStatus = L"Ready - host selected, DLL verified";
-            g.status = L"Test host selected and the previously downloaded DLL passed SHA-256 verification. Loading was not performed.";
+            g.injectorStatus = hostFoundBeforeDownload
+                ? L"Ready - host selected, DLL verified"
+                : L"DLL verified - host not running";
+            g.status = hostFoundBeforeDownload
+                ? L"Test host selected and the previously downloaded DLL passed SHA-256 verification. Loading was not performed."
+                : L"The cached DLL passed SHA-256 verification, but SilverwareTestHost.exe is not running. Start it and press PREPARE TEST again.";
             AppendInjectorLog(g.status);
             return;
         }
@@ -1734,15 +1748,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             SetWindowTextW(g.dllPath, result->path.c_str());
             if (continueToPrepare) {
                 DWORD currentTargetPid = 0;
-                if (SelectSilverwareTestHost(&currentTargetPid) &&
-                    currentTargetPid == prepareTargetPid) {
+                if (SelectSilverwareTestHost(&currentTargetPid)) {
                     g.downloadStatus = L"Verified download ready";
                     g.injectorStatus = L"Ready - host selected, DLL verified";
                     g.status = L"SilverwareTestHost.exe selected and private DLL downloaded and SHA-256 verified. Loading was not performed.";
                     AppendInjectorLog(g.status);
                 } else {
-                    g.injectorStatus = L"Host unavailable";
-                    g.status = L"The DLL was downloaded and verified, but the original test-host process is no longer running. Select it again.";
+                    g.downloadStatus = L"Verified download ready";
+                    g.injectorStatus = L"DLL verified - host not running";
+                    g.status = L"Private DLL downloaded and SHA-256 verified, but SilverwareTestHost.exe is not running. Start the host and press PREPARE TEST to select it.";
                     AppendInjectorLog(g.status);
                 }
             } else if (continueToInject) {
