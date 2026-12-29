@@ -203,7 +203,7 @@ void Overview(Graphics& canvas) {
     Text(canvas, L"Ready when you are.", 326, 218, 635, 52, 32, titleColor(), true);
     Text(canvas, L"Launch the game normally through Steam.",
          328, 282, 650, 42, 13, muted());
-    Button(canvas, L"launch", L"LAUNCH CS2", RectF(326, 350, 190, 46), true);
+    Button(canvas, L"connect", L"CONNECT TO CS2", RectF(326, 350, 190, 46), true);
     Button(canvas, L"nav:1", L"MANAGE PROFILES", RectF(528, 350, 190, 46));
 
     Panel(canvas, RectF(298, 447, 352, 167));
@@ -298,7 +298,7 @@ void WorkspaceRail(Graphics& canvas) {
     Rule(canvas, 1067, 178, 222);
     Text(canvas, L"Counter-Strike 2", 1067, 197, 220, 28, 17, titleColor(), true);
     Text(canvas, L"Normal Steam launch", 1067, 231, 222, 22, 12, muted());
-    Button(canvas, L"launch", L"LAUNCH CS2", RectF(1067, 273, 222, 42), true);
+    Button(canvas, L"connect", L"CONNECT TO CS2", RectF(1067, 273, 222, 42), true);
     Rule(canvas, 1067, 342, 222);
     Text(canvas, L"PROFILES", 1067, 362, 222, 20, 11, accent(), true);
     Button(canvas, L"nav:1", L"Manage profiles", RectF(1067, 392, 222, 38));
@@ -719,12 +719,12 @@ void Activate(const std::wstring& id) {
         try { g.selectedProfile = std::clamp(std::stoi(id.substr(8)), 0, 2); }
         catch (...) { g.selectedProfile = 0; }
         g.status = std::wstring(ProfileNames()[g.selectedProfile]) + L" selected.";
-    } else if (id == L"launch") {
+    } else if (id == L"connect") {
         if (g.confirmLaunch && MessageBoxW(g.hwnd,
             L"Launch Counter-Strike 2 through Steam?", kTitle, MB_ICONQUESTION | MB_YESNO) != IDYES)
             return;
         const bool ok = OpenWithShell(L"steam://rungameid/730");
-        g.status = ok ? L"Launch request sent to Steam." : L"Couldn't open Steam. Is Steam installed?";
+        g.status = ok ? L"Connected: CS2 launch request sent through Steam." : L"Could not open Steam. Is Steam installed?";
     } else if (id == L"folder") {
         g.status = OpenWithShell(g.appdataDir.wstring()) ?
             L"Opened Silverware config folder." : L"Could not open config folder.";
