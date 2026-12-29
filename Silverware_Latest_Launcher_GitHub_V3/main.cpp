@@ -268,7 +268,7 @@ void InjectorPage(Graphics& canvas) {
     SectionLabel(canvas, L"DLLium injector", L"Integrated native controls inside the Silverware menu.");
     Panel(canvas, RectF(298, 123, 628, 453));
     Text(canvas, L"RUNNING PROCESSES", 321, 136, 400, 22, 12, accent(), true);
-    Button(canvas, L"injector_cs2", L"Select CS2", RectF(744, 164, 103, 33));
+    Button(canvas, L"test_host_detect", L"Find Test Host", RectF(744, 164, 103, 33));
     Button(canvas, L"injector_refresh", L"Refresh", RectF(853, 164, 51, 33));
     Text(canvas, L"Select a process in the scrollable list above", 322, 544, 582, 24, 12, muted());
 
@@ -947,6 +947,34 @@ void SelectCs2Process() {
     AppendInjectorLog(g.status);
 }
 
+
+// Detect the user's standalone test host without changing the injector's target selection.
+void FindSilverwareTestHost() {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        g.status = L"Could not inspect running processes.";
+        return;
+    }
+
+    DWORD foundPid = 0;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            if (_wcsicmp(entry.szExeFile, L"SilverwareTestHost.exe") == 0) {
+                foundPid = entry.th32ProcessID;
+                break;
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+
+    g.status = foundPid
+        ? L"SilverwareTestHost.exe detected (PID " + std::to_wstring(foundPid) +
+          L"). Detection only; injector target unchanged."
+        : L"SilverwareTestHost.exe is not currently running.";
+}
+
 void BrowseInjectorDll() {
     wchar_t path[32768]{};
     std::wstring old = GetControlText(g.dllPath);
@@ -1457,6 +1485,8 @@ void Activate(const std::wstring& id) {
         g.status = ok ? L"Launch request sent to Steam." : L"Couldn't open Steam. Is Steam installed?";
     } else if (id == L"injector_cs2") {
         SelectCs2Process();
+    } else if (id == L"test_host_detect") {
+        FindSilverwareTestHost();
     } else if (id == L"injector_refresh") {
         RefreshProcessList();
     } else if (id == L"injector_browse") {
